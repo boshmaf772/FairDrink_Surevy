@@ -567,6 +567,7 @@
         gpsAddressPlaceholder: 'e.g., Chaussée de Gand 142, 1080 Molenbeek',
         gpsConfirmBtn: 'Confirm Address & Continue →',
         gpsSuccess: 'GPS coordinates captured! Verify or edit the address below.',
+        gpsAddressLookupFailed: 'Coordinates captured, but the street address could not be found automatically. Please enter or verify the address.',
         gpsDenied: 'GPS unavailable in browser — please type the street/zone below and confirm.',
         // Nephew Observation Box (Post-Q10 B2B)
         nephewBadge: 'FIELD REPRESENTATIVE ONLY (POST-Q10)',
@@ -670,6 +671,7 @@
         gpsAddressPlaceholder: 'ex. Chaussée de Gand 142, 1080 Molenbeek',
         gpsConfirmBtn: 'Confirmer l’adresse & continuer →',
         gpsSuccess: 'Coordonnées GPS enregistrées ! Vérifiez ou modifiez l’adresse ci-dessous.',
+        gpsAddressLookupFailed: 'Coordonnées enregistrées, mais l’adresse exacte n’a pas pu être trouvée automatiquement. Veuillez saisir ou vérifier l’adresse.',
         gpsDenied: 'GPS indisponible — veuillez saisir la rue/zone ci-dessous et confirmer.',
         nephewBadge: 'RÉSERVÉ AU REPRÉSENTANT TERRAIN (APRÈS Q10)',
         nephewTitle: 'Notes & Observations de terrain',
@@ -769,6 +771,7 @@
         gpsAddressPlaceholder: 'bijv. Gentsesteenweg 142, 1080 Sint-Jans-Molenbeek',
         gpsConfirmBtn: 'Adres bevestigen & doorgaan →',
         gpsSuccess: 'GPS-coördinaten vastgelegd! Controleer of wijzig het adres hieronder.',
+        gpsAddressLookupFailed: 'Coördinaten opgeslagen, maar het straatadres kon niet automatisch worden gevonden. Vul het adres zelf in of controleer het.',
         gpsDenied: 'GPS niet beschikbaar — typ hieronder de straat/buurt en bevestig.',
         nephewBadge: 'ALLEEN VOOR VELDVERTEGENWOORDIGER (NA V10)',
         nephewTitle: 'Notities & Observaties van de onderzoeker',
@@ -868,6 +871,7 @@
         gpsAddressPlaceholder: 'مثال: Chaussée de Gand 142, 1080 Molenbeek',
         gpsConfirmBtn: 'تأكيد العنوان والمتابعة ←',
         gpsSuccess: 'تم التقاط إحداثيات GPS! تحقق من العنوان أو عدّله أدناه.',
+        gpsAddressLookupFailed: 'تم التقاط الإحداثيات، لكن تعذر العثور على عنوان الشارع تلقائياً. يرجى إدخال العنوان أو التحقق منه.',
         gpsDenied: 'تعذر الوصول إلى GPS — يرجى كتابة اسم الشارع/الحي أدناه وتأكيده.',
         nephewBadge: 'خاص بالمندوب الميداني فقط (بعد السؤال 10)',
         nephewTitle: 'ملاحظات وانطباعات الباحث الميداني',
@@ -1274,6 +1278,7 @@
         lng: null,
         accuracy: null,
         address: '',
+        addressLookupFailed: false,
         status: 'idle'     // 'idle' | 'loading' | 'success' | 'error'
       },
       nephewNotes: {
@@ -1373,7 +1378,7 @@
         role: null,
         qIndex: 0,
         answers: {},
-        gps: { lat: null, lng: null, accuracy: null, address: '', status: 'idle', errorMessage: '' },
+        gps: { lat: null, lng: null, accuracy: null, address: '', addressLookupFailed: false, status: 'idle', errorMessage: '' },
         nephewNotes: { tags: [], text: '' },
         contact: { shopName: '', person: '', channel: '', value: '', bestTime: '' },
         submitted: false
@@ -1789,6 +1794,11 @@
                   ✓ ${t.gpsSuccess}
                 </div>
               ` : ''}
+              ${state.gps.addressLookupFailed ? `
+                <div class="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm font-semibold">
+                  ! ${t.gpsAddressLookupFailed}
+                </div>
+              ` : ''}
               ${state.gps.status === 'error' ? `
                 <div class="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm font-semibold">
                   ! ${escapeHtml(state.gps.errorMessage || t.gpsDenied)}
@@ -2131,12 +2141,8 @@
       };
       render();
 
-      // Instant auto-advance if NOT "Other" (gives snappy 1-tap tablet feel)
-      if (!isOtherOption) {
-        setTimeout(() => {
-          nextQuestion();
-        }, 180);
-      } else {
+      // Keep the respondent on this question. The field researcher decides when to continue.
+      if (isOtherOption) {
         setTimeout(() => {
           const inp = document.getElementById('other-text-input');
           if (inp) inp.focus();
@@ -2182,9 +2188,10 @@
       }
     }
 
-    // GPS Detection for B2B Q2 — resilient browser permission and timeout handling
+    // GPS Detection for B2B Q2 — capture coordinates and resolve a readable street address.
     function detectTabletGPS() {
       state.gps.errorMessage = '';
+      state.gps.addressLookupFailed = false;
 
       if (!window.isSecureContext) {
         state.gps.status = 'error';
@@ -2200,6 +2207,7 @@
         return;
       }
 
+      const addressBeforeRequest = (state.gps.address || '').trim();
       state.gps.status = 'loading';
       render();
 
@@ -2211,22 +2219,36 @@
           state.gps.status = 'success';
           state.gps.errorMessage = '';
 
-          // Reverse geocoding is optional; coordinates remain available if the service is offline.
+          // Reverse-geocode coordinates into a street address. Never overwrite an address
+          // that the field researcher has already typed while the lookup is in progress.
           try {
-            const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`;
-            const res = await fetch(url, { headers: { 'Accept-Language': state.lang } });
-            if (res.ok) {
-              const data = await res.json();
-              if (data && data.display_name && !state.gps.address) {
-                state.gps.address = data.display_name.split(',').slice(0, 3).join(', ');
-              }
-            }
-          } catch (_) {
-            // Address lookup can fail independently of GPS. Keep the captured coordinates.
-          }
+            const params = new URLSearchParams({
+              format: 'jsonv2',
+              lat: String(pos.coords.latitude),
+              lon: String(pos.coords.longitude),
+              zoom: '18',
+              addressdetails: '1',
+              'accept-language': state.lang
+            });
+            const response = await fetch(`https://nominatim.openstreetmap.org/reverse?${params.toString()}`);
+            if (!response.ok) throw new Error(`Address lookup returned ${response.status}`);
+            const data = await response.json();
+            const a = data && data.address ? data.address : {};
+            const street = [a.house_number, a.road || a.pedestrian || a.footway || a.residential]
+              .filter(Boolean).join(' ');
+            const locality = a.city || a.town || a.village || a.municipality || a.hamlet || '';
+            const neighbourhood = a.suburb || a.neighbourhood || a.quarter || '';
+            const postalLocality = [a.postcode, locality].filter(Boolean).join(' ');
+            const readableAddress = [street, neighbourhood, postalLocality]
+              .filter(Boolean).join(', ') || (data && data.display_name ? data.display_name : '');
 
-          if (!state.gps.address) {
-            state.gps.address = `GPS location (${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)})`;
+            if (!addressBeforeRequest && !(state.gps.address || '').trim() && readableAddress) {
+              state.gps.address = readableAddress;
+            }
+            state.gps.addressLookupFailed = !((state.gps.address || '').trim());
+          } catch (lookupError) {
+            console.warn('GPS address lookup failed; coordinates were still captured.', lookupError);
+            state.gps.addressLookupFailed = !((state.gps.address || '').trim());
           }
           render();
         },
@@ -2237,7 +2259,7 @@
           } else if (err && err.code === 2) {
             state.gps.errorMessage = 'Your device could not determine its location. Turn on Location Services/GPS, check that the device has a clear signal, and try again.';
           } else if (err && err.code === 3) {
-            state.gps.errorMessage = 'Location request timed out. Move near a window or outdoors and try again. The app now allows up to 20 seconds for GPS.';
+            state.gps.errorMessage = 'Location request timed out. Move near a window or outdoors and try again. The app allows up to 20 seconds for GPS.';
           } else {
             state.gps.errorMessage = 'The browser could not retrieve your location. Check site permissions and device Location Services, then try again.';
           }
@@ -2285,6 +2307,9 @@
     }
 
     function submitCompleteSurvey() {
+      // Guard against repeated taps: one completed survey can only be saved once.
+      if (state.submitted) return;
+
       const record = {
         id: 'FD-' + Date.now().toString(36).toUpperCase(),
         timestamp: new Date().toISOString(),
@@ -2301,6 +2326,9 @@
 
       saveResponseToStorage(record);
       state.submitted = true;
+      // B2B notes are completed on screen 6; move to screen 5 so the thank-you
+      // screen and its explicit 'Start Next Response' button are displayed.
+      state.screen = 5;
       showToast(state.lang === 'ar' ? 'تم حفظ الاستبيان بنجاح!' : 'Response saved to tablet!');
       render();
     }
