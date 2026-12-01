@@ -1266,8 +1266,13 @@
     // 3. APPLICATION STATE
     // =========================================================================
     const STORAGE_KEY = 'fairdrink_brussels_poc_responses_v1';
+    function createSurveyDraftId() {
+      return 'DRAFT-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 10).toUpperCase();
+    }
 
     let state = {
+      draftId: createSurveyDraftId(),
+      submitting: false,
       lang: 'en',          // 'fr' | 'nl' | 'ar' | 'en'
       screen: 0,           // 0, 1, 2, 3, 4, 5
       role: null,          // 'b2b' | 'consumer'
@@ -1310,9 +1315,14 @@
 
     function saveResponseToStorage(record) {
       const list = getSavedResponses();
+      // A single survey draft may only ever produce one saved record.
+      if (record.draftId && list.some(item => item.draftId === record.draftId)) {
+        return false;
+      }
       list.unshift(record);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
       updateHeaderSavedCount();
+      return true;
     }
 
     function updateHeaderSavedCount() {
@@ -1353,13 +1363,16 @@
     }
 
     function chooseRoleAndAdvance(role) {
-      if (state.role !== role) {
+      if (state.role !== role || state.submitted) {
         state.role = role;
         state.qIndex = 0;
         state.answers = {};
+        state.gps = { lat: null, lng: null, accuracy: null, address: '', addressLookupFailed: false, status: 'idle', errorMessage: '' };
         state.nephewNotes = { tags: [], text: '' };
         state.contact = { shopName: '', person: '', channel: '', value: '', bestTime: '' };
         state.submitted = false;
+        state.submitting = false;
+        state.draftId = createSurveyDraftId();
       }
       goToScreen(3);
     }
@@ -1373,6 +1386,8 @@
     function resetForNextRespondent() {
       const keepLang = state.lang;
       state = {
+        draftId: createSurveyDraftId(),
+        submitting: false,
         lang: keepLang,
         screen: 0,
         role: null,
@@ -1969,7 +1984,7 @@
               <button onclick="goToScreen(5)" class="px-5 py-3.5 rounded-2xl bg-stone-100 hover:bg-stone-200 text-stone-700 font-bold text-sm border border-stone-300 transition">
                 ${t.backBtn}
               </button>
-              <button onclick="submitCompleteSurvey()" class="flex-1 sm:flex-initial px-7 py-4 rounded-2xl bg-emerald-800 hover:bg-emerald-700 text-white font-black text-base shadow-lg transition">
+              <button type="button" onclick="submitCompleteSurvey()" class="flex-1 sm:flex-initial px-7 py-4 rounded-2xl bg-emerald-800 hover:bg-emerald-700 text-white font-black text-base shadow-lg transition">
                 ${t.nephewContinueBtn}
               </button>
             </div>
@@ -2099,7 +2114,7 @@
                   ${t.contactContinueBtn}
                 </button>
               ` : `
-                <button onclick="submitCompleteSurvey()" class="flex-1 sm:flex-initial px-8 py-4 rounded-2xl bg-gradient-to-r from-emerald-800 to-emerald-700 hover:from-emerald-700 hover:to-emerald-600 active:scale-[0.99] text-white font-black text-base sm:text-lg shadow-xl transition">
+                <button type="button" onclick="submitCompleteSurvey()" class="flex-1 sm:flex-initial px-8 py-4 rounded-2xl bg-gradient-to-r from-emerald-800 to-emerald-700 hover:from-emerald-700 hover:to-emerald-600 active:scale-[0.99] text-white font-black text-base sm:text-lg shadow-xl transition">
                   ${t.s5SubmitBtn}
                 </button>
               `}
@@ -2307,16 +2322,27 @@
     }
 
     function submitCompleteSurvey() {
-      // Guard against repeated taps: one completed survey can only be saved once.
-      if (state.submitted) return;
+      // Lock synchronously before doing any work: rapid/repeated taps cannot submit twice.
+      if (state.submitted || state.submitting) return;
+      state.submitting = true;
+
+      const submitButtons = Array.from(document.querySelectorAll('button[onclick="submitCompleteSurvey()"]'));
+      submitButtons.forEach(button => {
+        button.disabled = true;
+        button.setAttribute('aria-busy', 'true');
+        button.dataset.originalText = button.textContent;
+        button.textContent = state.lang === 'ar' ? 'جارٍ الحفظ…' : 'Saving…';
+      });
 
       const record = {
         id: 'FD-' + Date.now().toString(36).toUpperCase(),
+        draftId: state.draftId,
         timestamp: new Date().toISOString(),
         language: state.lang.toUpperCase(),
         track: state.role === 'b2b' ? 'B2B_VENUE' : 'CONSUMER',
         gpsLat: state.gps.lat,
         gpsLng: state.gps.lng,
+        gpsAccuracy: state.gps.accuracy,
         gpsAddress: state.gps.address,
         answers: { ...state.answers },
         nephewTags: [...state.nephewNotes.tags],
@@ -2324,13 +2350,28 @@
         contact: { ...state.contact }
       };
 
-      saveResponseToStorage(record);
-      state.submitted = true;
-      // B2B notes are completed on screen 6; move to screen 5 so the thank-you
-      // screen and its explicit 'Start Next Response' button are displayed.
-      state.screen = 5;
-      showToast(state.lang === 'ar' ? 'تم حفظ الاستبيان بنجاح!' : 'Response saved to tablet!');
-      render();
+      try {
+        const saved = saveResponseToStorage(record);
+        // If this draft was already saved (for example after an interrupted render),
+        // do not create another record; still take the researcher to confirmation.
+        state.submitted = true;
+        state.submitting = false;
+        state.screen = 5;
+        showToast(state.lang === 'ar'
+          ? (saved ? 'تم حفظ الاستبيان بنجاح!' : 'تم حفظ هذا الاستبيان مسبقاً.')
+          : (saved ? 'Survey saved successfully!' : 'This survey was already saved.'));
+        render();
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (error) {
+        console.error('Survey save failed:', error);
+        state.submitting = false;
+        submitButtons.forEach(button => {
+          button.disabled = false;
+          button.removeAttribute('aria-busy');
+          if (button.dataset.originalText) button.textContent = button.dataset.originalText;
+        });
+        showToast(state.lang === 'ar' ? 'تعذر حفظ الاستبيان. حاول مرة أخرى.' : 'Could not save survey. Please try again.');
+      }
     }
 
     function openSavedModal() {
@@ -2485,6 +2526,11 @@
       }
 
       const root = document.getElementById('app-root');
+      // Submission confirmation always takes precedence over the normal screen flow.
+      if (state.submitted) {
+        root.innerHTML = renderScreen5(t);
+        return;
+      }
       switch (state.screen) {
         case 0:
           root.innerHTML = renderScreen0(t);
